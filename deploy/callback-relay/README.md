@@ -94,25 +94,25 @@ ARTEX_CALLBACK_PUBLIC_HOST=203.0.113.20
 ARTEX_CALLBACK_PORTS=20001-20005
 ```
 
-在项目根目录按需组合启动：
+在 `.env` 顶部顺手配好 `COMPOSE_FILE`（推荐，之后直接 `docker compose up -d` / `ps` / `logs` / `down`，不用每次手敲 `-f`）：
+
+```dotenv
+COMPOSE_PATH_SEPARATOR=:
+# 组合 A：仅主服务 + SSH 反连中转
+# COMPOSE_FILE=docker-compose.yml:deploy/callback-relay/docker-compose.ssh.yml
+# 组合 B（推荐）：全局 SOCKS5 透明网关 + SSH 反连中转
+COMPOSE_FILE=docker-compose.yml:deploy/egress-proxy/docker-compose.socks5.yml:deploy/callback-relay/docker-compose.ssh.yml
+# 如需动态 Runner 池（需要 Runner 独立反连端口段时写 runners,runner-callback 并填 ARTEX_RUNNER_CALLBACK_PORTS）：
+# COMPOSE_PROFILES=runners
+```
+
+然后在项目根目录直接启动（首次会自动构建 Sidecar 镜像；修改过构建文件时追加 `--build`）：
 
 ```bash
-# 组合 A：仅主服务 + SSH 反连中转
-docker compose -f docker-compose.yml \
-  -f deploy/callback-relay/docker-compose.ssh.yml up -d --build
-
-# 组合 B（推荐）：全局 SOCKS5 透明网关 + SSH 反连中转 + 动态 Runner
-docker compose -f docker-compose.yml \
-  -f deploy/egress-proxy/docker-compose.socks5.yml \
-  -f deploy/callback-relay/docker-compose.ssh.yml \
-  --profile runners up -d --build
-
-# 组合 C：如还需把独立端口段直接反连到 Runner 网关（需在 .env 填 ARTEX_RUNNER_CALLBACK_PORTS=20011-20015）
-docker compose -f docker-compose.yml \
-  -f deploy/egress-proxy/docker-compose.socks5.yml \
-  -f deploy/callback-relay/docker-compose.ssh.yml \
-  --profile runners --profile runner-callback up -d --build
+docker compose up -d
 ```
+
+> 也完全兼容命令行显式传 `-f`（例如 `docker compose -f docker-compose.yml -f deploy/egress-proxy/docker-compose.socks5.yml -f deploy/callback-relay/docker-compose.ssh.yml up -d --build`）。
 
 ---
 

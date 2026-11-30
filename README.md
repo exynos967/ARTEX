@@ -352,7 +352,16 @@ server {
 
 ### 出口代理、OOB 回调与 SSH 反连中转（可选）
 
-所有配置项均已内置在根目录 [.env.example](.env.example) 中且**默认关闭**，按需启用即可，互不冲突，可自由叠加组合：
+所有配置项均已内置在根目录 [.env.example](.env.example) 中且**默认关闭**，按需启用即可，互不冲突，可自由叠加组合。**推荐直接在 `.env` 顶部通过 `COMPOSE_FILE` / `COMPOSE_PROFILES` 声明启用的模块**，之后所有 `docker compose up -d` / `ps` / `logs` / `down` 都无需再手敲 `-f`：
+
+```dotenv
+COMPOSE_PATH_SEPARATOR=:
+COMPOSE_FILE=docker-compose.yml:deploy/egress-proxy/docker-compose.socks5.yml:deploy/callback-relay/docker-compose.ssh.yml
+# 如需同时开启实验性动态 Runner 池（含独立 Runner 反连可写成 runners,runner-callback）：
+# COMPOSE_PROFILES=runners
+```
+
+配完 `.env` 后直接在项目根目录执行 `docker compose up -d` 即可一键拉起（也完全兼容下方命令行 `-f` 写法）。
 
 #### 1. 透明 SOCKS5 出口网关（覆盖主服务与动态 Runner）
 

@@ -28,7 +28,14 @@ class TestCallbackRelay(unittest.TestCase):
 
         env_example = (REPO_ROOT / ".env.example").read_bytes()
         self.assertNotIn(b"\r\n", env_example, ".env.example must use LF line endings")
-        for key in (b"ARTEX_OOB_SERVER=", b"ARTEX_OOB_TOKEN=", b"CALLBACK_SSH_HOST=", b"ARTEX_CALLBACK_PORTS="):
+        for key in (
+            b"COMPOSE_PATH_SEPARATOR=:",
+            b"COMPOSE_FILE=docker-compose.yml:deploy/egress-proxy/docker-compose.socks5.yml:deploy/callback-relay/docker-compose.ssh.yml",
+            b"ARTEX_OOB_SERVER=",
+            b"ARTEX_OOB_TOKEN=",
+            b"CALLBACK_SSH_HOST=",
+            b"ARTEX_CALLBACK_PORTS=",
+        ):
             self.assertIn(key, env_example)
 
         proc = subprocess.run(
@@ -204,6 +211,46 @@ class TestCallbackRelay(unittest.TestCase):
         self.assertNotIn("default", runner_relay["networks"])
         self.assertEqual(runner_relay["environment"]["CALLBACK_TARGET_HOST"], "artex-runner-egress-gw")
         self.assertEqual(runner_relay["environment"]["CALLBACK_PORTS"], "20011-20013")
+
+    def test_compose_file_from_dotenv_works_without_f_flags(self) -> None:
+        if shutil.which("docker") is None:
+            self.skipTest("docker CLI not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            (tmp_dir / "docker-compose.yml").symlink_to(REPO_ROOT / "docker-compose.yml")
+            (tmp_dir / "deploy").symlink_to(REPO_ROOT / "deploy")
+            (tmp_dir / ".env").write_text(
+                "\n".join(
+                    [
+                        "COMPOSE_PATH_SEPARATOR=:",
+                        "COMPOSE_FILE=docker-compose.yml:deploy/egress-proxy/docker-compose.socks5.yml:deploy/callback-relay/docker-compose.ssh.yml",
+                        "POSTGRES_PASSWORD=test-pass",
+                        "EGRESS_SOCKS5_URL=socks5h://u:p@198.51.100.10:1080",
+                        "CALLBACK_SSH_HOST=203.0.113.20",
+                        "ARTEX_CALLBACK_PUBLIC_HOST=203.0.113.20",
+                        "ARTEX_CALLBACK_PORTS=20001-20003",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+            proc = subprocess.run(
+                ["docker", "compose", "config", "--format", "json"],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"dotenv COMPOSE_FILE failed:\n{proc.stderr}")
+            services = json.loads(proc.stdout)["services"]
+            self.assertEqual(
+                sorted(services.keys()),
+                ["artex", "artex-callback-relay", "artex-egress-gw", "postgres"],
+            )
+            self.assertEqual(services["artex"]["network_mode"], "service:artex-egress-gw")
 
 
 if __name__ == "__main__":

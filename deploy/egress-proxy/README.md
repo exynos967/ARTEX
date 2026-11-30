@@ -34,15 +34,22 @@
    # EGRESS_SOCKS5_URL=socks5://host.docker.internal:1080
    ```
 
-2. 在项目根目录启动：
+2. 在 `.env` 开启本覆盖编排（推荐，之后所有 `docker compose` 命令均无需手敲 `-f`）：
+
+   ```dotenv
+   COMPOSE_PATH_SEPARATOR=:
+   COMPOSE_FILE=docker-compose.yml:deploy/egress-proxy/docker-compose.socks5.yml
+   # 如需同时开启动态 Runner 池（含独立 runner-egress-gw），再加一行：
+   # COMPOSE_PROFILES=runners
+   ```
+
+   然后直接在项目根目录启动（首次会自动构建本地网关镜像；改过 Dockerfile/脚本后追加 `--build`）：
 
    ```bash
-   # 仅启动主服务（postgres + artex-egress-gw + artex）
-   docker compose -f docker-compose.yml -f deploy/egress-proxy/docker-compose.socks5.yml up -d --build
-
-   # 同时启动动态 Runner 池（含独立 runner-egress-gw）
-   docker compose -f docker-compose.yml -f deploy/egress-proxy/docker-compose.socks5.yml --profile runners up -d --build
+   docker compose up -d
    ```
+
+   > 若更习惯临时命令行指定文件，也兼容 `docker compose -f docker-compose.yml -f deploy/egress-proxy/docker-compose.socks5.yml up -d --build`（含 Runner 时追加 `--profile runners`）。
 
 ## 与 ARTEX Web UI 及 Runner 环境的配合
 
