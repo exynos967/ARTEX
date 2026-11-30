@@ -164,6 +164,7 @@ class TestCallbackRelay(unittest.TestCase):
         self.assertEqual(relay1["build"]["context"], str(RELAY_DIR))
         self.assertTrue(relay1["read_only"])
         self.assertIn("ALL", relay1["cap_drop"])
+        self.assertEqual(relay1["tmpfs"], ["/tmp:size=16m,mode=1777"])
         self.assertEqual(list(relay1["networks"].keys()), ["default"])
         self.assertEqual(relay1["environment"]["CALLBACK_TARGET_HOST"], "artex")
         self.assertEqual(relay1["environment"]["CALLBACK_PORTS"], "20001-20003")
@@ -207,6 +208,7 @@ class TestCallbackRelay(unittest.TestCase):
         self.assertEqual(s2["artex"]["environment"]["ARTEX_RUNNER_CALLBACK_PORTS"], "20011-20013")
 
         runner_relay = s2["runner-callback-relay"]
+        self.assertEqual(runner_relay["tmpfs"], ["/tmp:size=16m,mode=1777"])
         self.assertEqual(list(runner_relay["networks"].keys()), ["runners"])
         self.assertNotIn("default", runner_relay["networks"])
         self.assertEqual(runner_relay["environment"]["CALLBACK_TARGET_HOST"], "artex-runner-egress-gw")

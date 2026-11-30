@@ -38,7 +38,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    tmpfs: [/tmp:size=16m,mode=1777]
+    tmpfs: ["/tmp:size=16m,mode=1777"]
     logging: *callback-logging
     depends_on:
       artex:
@@ -82,7 +82,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    tmpfs: [/tmp:size=16m,mode=1777]
+    tmpfs: ["/tmp:size=16m,mode=1777"]
     logging: *callback-logging
     environment:
       CALLBACK_SSH_HOST: ${RUNNER_CALLBACK_SSH_HOST:-${CALLBACK_SSH_HOST:-}}
