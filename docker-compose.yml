@@ -120,7 +120,7 @@ services:
       NORMA_GREP_TIMEOUT_MS: ${NORMA_GREP_TIMEOUT_MS:-}
       NORMA_BASH_MAX_FILE_MB: ${NORMA_BASH_MAX_FILE_MB:-}
     ports:
-      - "8787:8787"
+      - "${ARTEX_WEB_BIND:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
     networks: [default, runners]
     volumes:

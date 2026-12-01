@@ -289,9 +289,9 @@ class TestEgressProxyConfig(unittest.TestCase):
         self.assertEqual(artex_gw["build"]["context"], str(EGRESS_DIR))
         self.assertEqual(artex_gw["networks"]["default"]["aliases"], ["artex"])
         self.assertEqual(artex_gw["networks"]["runners"]["aliases"], ["artex"])
-        published = {(p["published"], p["target"]) for p in artex_gw["ports"]}
-        self.assertIn(("8787", 8787), published)
-        self.assertIn(("8788", 8788), published)
+        published = {(p.get("host_ip", ""), p["published"], p["target"]) for p in artex_gw["ports"]}
+        self.assertIn(("127.0.0.1", "8787", 8787), published)
+        self.assertIn(("127.0.0.1", "8788", 8788), published)
 
         # runner-egress-gw is strictly isolated on `runners` network only (never `default`/postgres!).
         runner_gw = services["runner-egress-gw"]

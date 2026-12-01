@@ -52,7 +52,7 @@ services:
       EGRESS_TUN_ADDR: ${ARTEX_EGRESS_TUN_ADDR:-198.19.0.1/30}
       EGRESS_LOG_LEVEL: ${EGRESS_LOG_LEVEL:-info}
     ports:
-      - "8787:8787"
+      - "${ARTEX_WEB_BIND:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
     networks:
       default:
