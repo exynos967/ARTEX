@@ -800,10 +800,25 @@ func TestSaveProfileAutoActivatesFirstUsableProfileAndRejectsInvalidActivation(t
 	if err != nil {
 		t.Skipf("postgres unavailable (%v) - skipping", err)
 	}
-	defer m.Close()
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":{"message":"stub"}}`, http.StatusBadRequest)
+	}))
+	defer mockLLM.Close()
+
 	td := t.TempDir()
 	s := New(context.Background(), m, td, td, td)
-	defer s.backgroundWG.Wait()
+
+	var createdIDs []int64
+	defer func() {
+		// Stop server/engine loops first, remove test rows while PG is still open,
+		// then close the manager (never wait on backgroundWG before s.Close cancels ctx).
+		s.Close()
+		for _, id := range createdIDs {
+			_, _ = m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id=$1`, id)
+			_ = m.pg.DeleteProfile(id)
+		}
+		_ = m.Close()
+	}()
 
 	existing, _ := m.pg.ListProfiles()
 	for _, p := range existing {
@@ -817,14 +832,6 @@ func TestSaveProfileAutoActivatesFirstUsableProfileAndRejectsInvalidActivation(t
 	s.llmProv = nil
 	s.cfgMu.Unlock()
 
-	var createdIDs []int64
-	t.Cleanup(func() {
-		for _, id := range createdIDs {
-			_, _ = m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id=$1`, id)
-			_ = m.pg.DeleteProfile(id)
-		}
-	})
-
 	postJSON := func(handler http.HandlerFunc, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/llm/profiles", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -834,7 +841,7 @@ func TestSaveProfileAutoActivatesFirstUsableProfileAndRejectsInvalidActivation(t
 	}
 
 	// 1. Keyless profile must NOT auto-activate, and manual activation must be rejected.
-	rec := postJSON(s.pgSaveProfile, `{"name":"keyless","format":"openai","model":"gpt-test","api_key":""}`)
+	rec := postJSON(s.pgSaveProfile, fmt.Sprintf(`{"name":"keyless","format":"openai","model":"gpt-test","base_url":%q,"api_key":""}`, mockLLM.URL+"/v1"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save keyless profile: status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -858,7 +865,7 @@ func TestSaveProfileAutoActivatesFirstUsableProfileAndRejectsInvalidActivation(t
 	}
 
 	// 2. First usable keyed profile auto-activates and makes global fallback ready.
-	rec = postJSON(s.pgSaveProfile, `{"name":"first-valid","format":"openai","model":"gpt-first","api_key":"sk-first"}`)
+	rec = postJSON(s.pgSaveProfile, fmt.Sprintf(`{"name":"first-valid","format":"openai","model":"gpt-first","base_url":%q,"api_key":"sk-first"}`, mockLLM.URL+"/v1"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save first valid profile: status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -882,7 +889,7 @@ func TestSaveProfileAutoActivatesFirstUsableProfileAndRejectsInvalidActivation(t
 	}
 
 	// 3. Second valid profile does NOT overwrite the existing active profile.
-	rec = postJSON(s.pgSaveProfile, `{"name":"second-valid","format":"openai","model":"gpt-second","api_key":"sk-second"}`)
+	rec = postJSON(s.pgSaveProfile, fmt.Sprintf(`{"name":"second-valid","format":"openai","model":"gpt-second","base_url":%q,"api_key":"sk-second"}`, mockLLM.URL+"/v1"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("save second valid profile: status=%d body=%s", rec.Code, rec.Body.String())
 	}
