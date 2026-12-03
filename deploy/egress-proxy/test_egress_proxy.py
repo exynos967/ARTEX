@@ -287,6 +287,8 @@ class TestEgressProxyConfig(unittest.TestCase):
         # artex-egress-gw exposes 8787/8788 and advertises alias `artex` on default + runners.
         artex_gw = services["artex-egress-gw"]
         self.assertEqual(artex_gw["build"]["context"], str(EGRESS_DIR))
+        self.assertEqual(artex_gw["environment"]["GOMEMLIMIT"], "850MiB")
+        self.assertEqual(artex_gw["pids_limit"], 512)
         self.assertEqual(artex_gw["networks"]["default"]["aliases"], ["artex"])
         self.assertEqual(artex_gw["networks"]["runners"]["aliases"], ["artex"])
         published = {(p.get("host_ip", ""), p["published"], p["target"]) for p in artex_gw["ports"]}
@@ -297,6 +299,8 @@ class TestEgressProxyConfig(unittest.TestCase):
         runner_gw = services["runner-egress-gw"]
         self.assertEqual(runner_gw["build"]["context"], str(EGRESS_DIR))
         self.assertEqual(runner_gw["container_name"], "artex-runner-egress-gw")
+        self.assertEqual(runner_gw["environment"]["GOMEMLIMIT"], "850MiB")
+        self.assertEqual(runner_gw["pids_limit"], 512)
         self.assertEqual(list(runner_gw["networks"].keys()), ["runners"])
         self.assertNotIn("default", runner_gw["networks"])
         self.assertEqual(runner_gw["environment"]["EGRESS_INTERNAL_DOMAINS"], "artex")

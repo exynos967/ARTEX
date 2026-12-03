@@ -75,10 +75,10 @@ services:
     restart: unless-stopped
 
   artex:
-    mem_limit: 2g
-    memswap_limit: 2g
-    pids_limit: 512
-    cpus: "4.0"
+    mem_limit: ${ARTEX_MEM_LIMIT:-4g}
+    memswap_limit: ${ARTEX_MEM_LIMIT:-4g}
+    pids_limit: ${ARTEX_PIDS_LIMIT:-1024}
+    cpus: "${ARTEX_CPUS:-4.0}"
     init: true
     shm_size: 256m
     cap_drop: [ALL]
