@@ -418,7 +418,7 @@ function ProfileSheet({
     if (saving) return;
     setSaving(true);
     try {
-      const { id } = await api.saveLLMProfile({
+      const { id, activated } = await api.saveLLMProfile({
         ...(profile ? { id: Number(profile.id) } : {}),
         name: name.trim(),
         format,
@@ -441,7 +441,8 @@ function ProfileSheet({
         session_header_key: sessionHeaderKey.trim(),
         retry,
       });
-      if (isNew) toast.success(`已新建：${name.trim()}（在卡片上「设为激活」以启用）`);
+      if (activated) toast.success(`已保存并自动设为全局激活：${name.trim()}`);
+      else if (isNew) toast.success(`已新建：${name.trim()}（在卡片上「设为激活」以切换全局默认）`);
       else toast.success(profile?.is_default ? "已保存，激活配置即时生效，无需重启" : "已保存");
       onSaved(String(id));
       onOpenChange(false);
@@ -469,7 +470,7 @@ function ProfileSheet({
           </SheetTitle>
           <SheetDescription>
             {isNew
-              ? "新建后不会自动激活，请在卡片上「设为激活」以启用。"
+              ? "若当前尚无全局激活配置，填写有效 API Key 保存后将自动设为激活。"
               : "修改后点击保存；激活配置保存后对全部 Agent 立即生效。"}
           </SheetDescription>
         </SheetHeader>

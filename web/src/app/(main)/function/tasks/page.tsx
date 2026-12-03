@@ -3142,8 +3142,10 @@ function CreateTaskSheet({
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const sheetContentRef = React.useRef<HTMLDivElement>(null);
 
-  // load LLM profiles once for the create-task profile picker.
+  // Refresh LLM profiles and companies whenever the create-task sheet opens so
+  // newly created or activated profiles are reflected without a full reload.
   React.useEffect(() => {
+    if (!open) return;
     api
       .llmProfiles()
       .then(setProfiles)
@@ -3152,7 +3154,7 @@ function CreateTaskSheet({
       .companies()
       .then(setCompanies)
       .catch(() => setCompanies([]));
-  }, []);
+  }, [open]);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
   // absolute paths to the description; the task's agents open them by path via Read/Bash.

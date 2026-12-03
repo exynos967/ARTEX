@@ -62,6 +62,13 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
+	if !s.engine.ReadyFor(t) {
+		s.engine.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "等待启动：当前没有可运行的 LLM 配置，请在「系统 → LLM」激活配置或为本任务指定 LLM 配置链，就绪后自动开始",
+		})
+	}
 	s.engine.Run(s.ctx, t)
 }
 
@@ -253,6 +260,9 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 }
 
 func (s *Server) reconcileConcurrency() {
+	if s.m == nil || s.m.pg == nil || s.engine == nil {
+		return
+	}
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
 	enabled, limit := s.m.ConcurrencyLimit()

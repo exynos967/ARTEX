@@ -55,7 +55,17 @@ export function TaskLLMProfileChain({
 }: TaskLLMProfileChainProps) {
   const profilesByID = React.useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles]);
   const itemIDs = React.useMemo(() => profiles.map((profile) => profile.id), [profiles]);
+  const globalActive = React.useMemo(() => profiles.find((profile) => profile.is_default), [profiles]);
   const profilesUnavailable = profiles.length === 0;
+  const emptyChainHint = globalActive ? (
+    <p className="text-muted-foreground text-xs">
+      未指定配置时，默认使用全局激活配置：{globalActive.name}（{globalActive.model}）；角色已单独绑定模型时以角色绑定为准。
+    </p>
+  ) : (
+    <p className="text-amber-600 text-xs dark:text-amber-400">
+      当前没有已激活的全局 LLM 配置；若不在此选择配置且未绑定角色模型，任务创建后将等待 LLM 就绪后再自动开始。
+    </p>
+  );
   const currentProfileID = activeProfileId && value.includes(activeProfileId) ? activeProfileId : value[0];
   const currentIndex = value.indexOf(currentProfileID);
   // api_key_hint is display-only and is empty for valid keys shorter than four
@@ -136,7 +146,7 @@ export function TaskLLMProfileChain({
       </Combobox>
 
       {value.length === 0 ? (
-        <p className="text-muted-foreground text-xs">未指定配置时，任务跟随 Agent 或全局激活配置。</p>
+        emptyChainHint
       ) : (
         <div className="flex flex-col divide-y rounded-lg border">
           {value.map((id, index) => {

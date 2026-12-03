@@ -469,6 +469,8 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.Unlock()
 	if on {
 		_ = s.applyLLM(cfg)
+	} else if profileChanged {
+		s.wakeRunnableTasks()
 	}
 	resp := map[string]any{"ok": true}
 	if req.MaxTurns != nil {
@@ -2004,6 +2006,18 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// Auto-activate the first usable profile when no global active profile exists,
+	// so tasks created without an explicit profile chain run out of the box.
+	activated := false
+	if active, err := pg.ActiveProfile(); err == nil && active == nil {
+		if cfg, ok := s.loadProfileConfig(id); ok {
+			if _, provErr := cfg.NewProvider(); provErr == nil {
+				if setErr := pg.SetActiveProfile(id); setErr == nil {
+					activated = true
+				}
+			}
+		}
+	}
 	// Editing a profile rebuilds any task pinned to it on its next round. Reapply
 	// the active profile too: the global fallback and explicit task chains must
 	// repopulate the same provider-cache entry and therefore share one limiter.
@@ -2011,8 +2025,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// Hot-apply. Not just when the ACTIVE profile changed: with failover on, any
 	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
 	// engine's provider has to be rebuilt either way.
-	s.reapplyActiveProfile()
-	writeJSON(w, 200, map[string]any{"id": id})
+	if !s.reapplyActiveProfile() {
+		s.wakeRunnableTasks()
+	}
+	writeJSON(w, 200, map[string]any{"id": id, "activated": activated})
 }
 
 // pgGetLLMRetryPolicy 返回全局重试策略(五层各自的次数+间隔)。未配置过 → 全零，
@@ -2108,6 +2124,24 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	p, err := pg.ProfileByID(body.ID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if p == nil {
+		writeErr(w, 404, "指定的 LLM 配置不存在")
+		return
+	}
+	cfg, ok := s.loadProfileConfig(body.ID)
+	if !ok {
+		writeErr(w, 400, "该 LLM 配置未填写 API Key，无法设为激活")
+		return
+	}
+	if _, err := cfg.NewProvider(); err != nil {
+		writeErr(w, 400, "该 LLM 配置初始化失败: "+err.Error())
 		return
 	}
 	if err := pg.SetActiveProfile(body.ID); err != nil {

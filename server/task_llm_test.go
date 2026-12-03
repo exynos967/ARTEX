@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -711,5 +713,207 @@ func TestProfileDeleteRestoresQuotaBlockedIntentWhenFallbackAvailable(t *testing
 	state := task.llmStateSnapshot()
 	if len(state.ProfileIDs) != 0 || state.FailoverState != "default" {
 		t.Fatalf("task did not return to fallback state: %+v", state)
+	}
+}
+
+func TestApplyLLMWakesAllIdleTasksNotOnlyActive(t *testing.T) {
+	activeTask := &Task{ID: "1", Status: "running", notify: make(chan struct{}, 1)}
+	secondTask := &Task{ID: "2", Status: "running", notify: make(chan struct{}, 1)}
+	pausedTask := &Task{ID: "3", Status: "running", Paused: true, notify: make(chan struct{}, 1)}
+	doneTask := &Task{ID: "4", Status: "done", notify: make(chan struct{}, 1)}
+
+	m := &Manager{
+		dir:    t.TempDir(),
+		active: activeTask.ID,
+		tasks: map[string]*Task{
+			activeTask.ID: activeTask,
+			secondTask.ID: secondTask,
+			pausedTask.ID: pausedTask,
+			doneTask.ID:   doneTask,
+		},
+	}
+	e := NewEngine(m)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	s := &Server{
+		m:             m,
+		engine:        e,
+		ctx:           ctx,
+		provByProfile: map[int64]*provEntry{},
+		taskAgents:    map[string]*taskAgentBundle{},
+		chatBusy:      map[string]bool{},
+		chatCancel:    map[string]context.CancelCauseFunc{},
+	}
+	planner, worker := new(agent.Planner), new(agent.Worker)
+	e.SetAuthoritativeAgentResolver(func(task *Task) (*agent.Planner, *agent.Worker) {
+		if !s.taskRuntimeAvailable(task, "planner", "worker") {
+			return nil, nil
+		}
+		return planner, worker
+	})
+	for _, task := range []*Task{activeTask, secondTask, pausedTask, doneTask} {
+		e.started.Store(task.ID, true)
+	}
+	defer s.backgroundWG.Wait()
+
+	// Without a global LLM provider or explicit task chain, tasks stay in "created"
+	// and wakeRunnableTasks is a no-op.
+	if got := s.resolvedTaskStatus(activeTask); got != "created" {
+		t.Fatalf("activeTask initial status=%q, want created", got)
+	}
+	if got := s.resolvedTaskStatus(secondTask); got != "created" {
+		t.Fatalf("secondTask initial status=%q, want created", got)
+	}
+	s.wakeRunnableTasks()
+	if len(activeTask.notify) != 0 || len(secondTask.notify) != 0 {
+		t.Fatalf("unexpected wake while LLM unconfigured: active=%d second=%d", len(activeTask.notify), len(secondTask.notify))
+	}
+
+	cfg := agent.ConfigFrom("openai", "gpt-test", "http://127.0.0.1:1/v1", "sk-test", "")
+	if err := s.applyLLM(cfg); err != nil {
+		t.Fatalf("applyLLM failed: %v", err)
+	}
+
+	if got := s.resolvedTaskStatus(activeTask); got != "running" {
+		t.Fatalf("activeTask post-apply status=%q, want running", got)
+	}
+	if got := s.resolvedTaskStatus(secondTask); got != "running" {
+		t.Fatalf("secondTask post-apply status=%q, want running", got)
+	}
+	if len(activeTask.notify) != 1 {
+		t.Fatalf("activeTask notify count=%d, want 1", len(activeTask.notify))
+	}
+	if len(secondTask.notify) != 1 {
+		t.Fatalf("secondTask notify count=%d, want 1 (non-active idle tasks must also wake)", len(secondTask.notify))
+	}
+	if len(pausedTask.notify) != 0 {
+		t.Fatalf("pausedTask must not be notified, got %d", len(pausedTask.notify))
+	}
+	if len(doneTask.notify) != 0 {
+		t.Fatalf("doneTask must not be notified, got %d", len(doneTask.notify))
+	}
+}
+
+func TestSaveProfileAutoActivatesFirstUsableProfileAndRejectsInvalidActivation(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Skipf("postgres unavailable (%v) - skipping", err)
+	}
+	defer m.Close()
+	td := t.TempDir()
+	s := New(context.Background(), m, td, td, td)
+	defer s.backgroundWG.Wait()
+
+	existing, _ := m.pg.ListProfiles()
+	for _, p := range existing {
+		if p.IsDefault {
+			_, _ = m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id=$1`, p.ID)
+		}
+		_ = m.pg.DeleteProfile(p.ID)
+	}
+	s.cfgMu.Lock()
+	s.llmOn = false
+	s.llmProv = nil
+	s.cfgMu.Unlock()
+
+	var createdIDs []int64
+	t.Cleanup(func() {
+		for _, id := range createdIDs {
+			_, _ = m.pg.Exec(`UPDATE llm_profiles SET is_default=false WHERE id=$1`, id)
+			_ = m.pg.DeleteProfile(id)
+		}
+	})
+
+	postJSON := func(handler http.HandlerFunc, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/llm/profiles", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec
+	}
+
+	// 1. Keyless profile must NOT auto-activate, and manual activation must be rejected.
+	rec := postJSON(s.pgSaveProfile, `{"name":"keyless","format":"openai","model":"gpt-test","api_key":""}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save keyless profile: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var savedKeyless struct {
+		ID        int64 `json:"id"`
+		Activated bool  `json:"activated"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &savedKeyless); err != nil {
+		t.Fatal(err)
+	}
+	createdIDs = append(createdIDs, savedKeyless.ID)
+	if savedKeyless.Activated {
+		t.Fatalf("keyless profile must not auto-activate")
+	}
+	if act, _ := m.pg.ActiveProfile(); act != nil {
+		t.Fatalf("expected nil active profile, got %+v", act)
+	}
+	actRec := postJSON(s.pgActivateProfile, fmt.Sprintf(`{"id":%d}`, savedKeyless.ID))
+	if actRec.Code != http.StatusBadRequest {
+		t.Fatalf("activate keyless profile: status=%d, want 400; body=%s", actRec.Code, actRec.Body.String())
+	}
+
+	// 2. First usable keyed profile auto-activates and makes global fallback ready.
+	rec = postJSON(s.pgSaveProfile, `{"name":"first-valid","format":"openai","model":"gpt-first","api_key":"sk-first"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save first valid profile: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var savedFirst struct {
+		ID        int64 `json:"id"`
+		Activated bool  `json:"activated"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &savedFirst); err != nil {
+		t.Fatal(err)
+	}
+	createdIDs = append(createdIDs, savedFirst.ID)
+	if !savedFirst.Activated {
+		t.Fatalf("first valid profile should auto-activate")
+	}
+	act, err := m.pg.ActiveProfile()
+	if err != nil || act == nil || act.ID != savedFirst.ID {
+		t.Fatalf("active profile=%+v err=%v, want ID %d", act, err, savedFirst.ID)
+	}
+	if _, _, ok := s.globalProvider(); !ok {
+		t.Fatalf("globalProvider should be available after auto-activation")
+	}
+
+	// 3. Second valid profile does NOT overwrite the existing active profile.
+	rec = postJSON(s.pgSaveProfile, `{"name":"second-valid","format":"openai","model":"gpt-second","api_key":"sk-second"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save second valid profile: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var savedSecond struct {
+		ID        int64 `json:"id"`
+		Activated bool  `json:"activated"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &savedSecond); err != nil {
+		t.Fatal(err)
+	}
+	createdIDs = append(createdIDs, savedSecond.ID)
+	if savedSecond.Activated {
+		t.Fatalf("second profile must not steal active flag")
+	}
+	if act, _ := m.pg.ActiveProfile(); act == nil || act.ID != savedFirst.ID {
+		t.Fatalf("active profile changed unexpectedly: %+v", act)
+	}
+
+	// 4. Invalid proxy profile cannot be manually activated and leaves active intact.
+	badID, err := m.pg.SaveProfile(&db.LLMProfile{
+		Name: "bad-proxy", Format: "openai", Model: "gpt-bad", APIKey: "sk-bad", Proxy: "invalid-proxy-without-scheme",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdIDs = append(createdIDs, badID)
+	actRec = postJSON(s.pgActivateProfile, fmt.Sprintf(`{"id":%d}`, badID))
+	if actRec.Code != http.StatusBadRequest {
+		t.Fatalf("activate bad-proxy profile: status=%d, want 400; body=%s", actRec.Code, actRec.Body.String())
+	}
+	if act, _ := m.pg.ActiveProfile(); act == nil || act.ID != savedFirst.ID {
+		t.Fatalf("active profile should remain %d after rejected activation, got %+v", savedFirst.ID, act)
 	}
 }

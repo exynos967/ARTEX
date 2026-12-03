@@ -105,16 +105,17 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 // reapplyActiveProfile hot-reloads the engine from the active DB profile so that
 // saving or activating a profile takes effect without a restart. Best-effort:
 // logs on failure and leaves the running engine untouched.
-func (s *Server) reapplyActiveProfile() {
+func (s *Server) reapplyActiveProfile() bool {
 	cfg, ok := s.loadLLMConfig()
 	if !ok {
-		return
+		return false
 	}
 	if err := s.applyLLM(cfg); err != nil {
 		log.Printf("[engine] reapply active profile failed: %v", err)
-		return
+		return false
 	}
 	log.Printf("[engine] LLM reapplied from active profile: %s / %s", cfg.Provider(), cfg.Model)
+	return true
 }
 
 // webSearchFor gates the global web-search opts (backend/key) by an agent's own
@@ -147,9 +148,11 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	var prov llm.Provider
 	// A persisted active profile must use the same cached provider as task chains
 	// and Agent bindings, otherwise each path owns a separate rate limiter.
-	if active, _ := s.m.pg.ActiveProfile(); active != nil {
-		if activeCfg, ok := s.loadProfileConfig(active.ID); ok && activeCfg == cfg {
-			prov, _, _ = s.providerForProfile(active.ID)
+	if s.m != nil && s.m.pg != nil {
+		if active, _ := s.m.pg.ActiveProfile(); active != nil {
+			if activeCfg, ok := s.loadProfileConfig(active.ID); ok && activeCfg == cfg {
+				prov, _, _ = s.providerForProfile(active.ID)
+			}
 		}
 	}
 	if prov == nil {
@@ -171,8 +174,10 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// LLM 轮询(默认关):把激活配置包进故障转移链,当前配置不可用时自动切下一个。
 	// 只影响「走全局激活配置」的这条路径——agent 绑定 / 任务 pin 的走 providerForProfile,
 	// 默认仍然独占该配置(见 poolForBinding)。关闭或无备选时返回原 provider,行为不变。
-	if act, err := s.m.pg.ActiveProfile(); err == nil && act != nil {
-		prov = s.poolForActive(act.ID, prov, cfg)
+	if s.m != nil && s.m.pg != nil {
+		if act, err := s.m.pg.ActiveProfile(); err == nil && act != nil {
+			prov = s.poolForActive(act.ID, prov, cfg)
+		}
 	}
 	// No global planner/worker pair: every task runs on its own task-routed pair
 	// (agentsForTask), resolved through the engine's authoritative resolver. Global
@@ -201,11 +206,37 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.cfgMu.Unlock()
 	s.invalidateTaskAgents()
 
-	// wake the active task so a task created while idle starts exploring.
-	if t := s.m.ActiveTask(); t != nil {
-		t.Notify()
-	}
+	// Wake every non-terminal task that was waiting for an LLM provider, plus any
+	// queued task parked until LLM recovery.
+	s.wakeRunnableTasks()
 	return nil
+}
+
+// wakeRunnableTasks nudges every started, unpaused, unqueued task whose
+// planner/worker runtime is now available, and schedules concurrency
+// reconciliation so tasks queued for LLM unavailability can be promoted.
+func (s *Server) wakeRunnableTasks() {
+	if s.m == nil || s.engine == nil {
+		return
+	}
+	for _, t := range s.m.List() {
+		lifecycle := t.lifecycleSnapshot()
+		if lifecycle.Queued || lifecycle.Paused || isTerminalStatus(lifecycle.Status) {
+			continue
+		}
+		if s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID) || !s.engine.Started(t.ID) || !s.engine.ReadyFor(t) {
+			continue
+		}
+		if t.Store == nil {
+			t.Notify()
+		} else if has, _ := t.Store.HasActiveIntent(); !has {
+			t.Notify()
+		}
+		s.engine.wakeWorkers(t.ID)
+	}
+	if s.m.pg != nil {
+		s.background(s.reconcileConcurrency)
+	}
 }
 
 // loadProfileConfig builds an agent.Config from a specific profile id (with its key).
